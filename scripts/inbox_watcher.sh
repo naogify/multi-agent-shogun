@@ -40,6 +40,12 @@ if [ "${__INBOX_WATCHER_TESTING__:-}" != "1" ]; then
         exit 1
     fi
 
+    # Validate agent ID to prevent path traversal
+    if ! [[ "$AGENT_ID" =~ ^(karo|ashigaru[1-9][0-9]*|gunshi|shogun)$ ]]; then
+        echo "[inbox_watcher] ERROR: Invalid agent ID: $AGENT_ID" >&2
+        exit 1
+    fi
+
     # Initialize inbox if not exists
     if [ ! -f "$INBOX" ]; then
         mkdir -p "$(dirname "$INBOX")"
@@ -272,16 +278,21 @@ normalize_special_command() {
             echo "/clear"
             ;;
         model_switch)
-            if [[ "$raw_content" =~ ^/model[[:space:]]+[^[:space:]].* ]]; then
+            # Strict allowlist: only known model names are accepted
+            if [[ "$raw_content" =~ ^/model[[:space:]]+(sonnet|opus|haiku|claude-sonnet-4-6|claude-opus-4-6|claude-haiku-4-5-20251001|o3|o4-mini|gpt-4\.1|codex-mini|gemini-2\.5-pro|kimi-k2)$ ]]; then
                 echo "$raw_content"
             else
-                echo "[$(date)] [SKIP] Invalid model_switch payload for $AGENT_ID: ${raw_content:-<empty>}" >&2
+                echo "[$(date)] [SKIP] Invalid or disallowed model_switch payload for $AGENT_ID: ${raw_content:-<empty>}" >&2
             fi
             ;;
         cli_restart)
             # cli_restart is handled externally by switch_cli.sh, not via send_cli_command.
-            # Emit a marker so the main loop can call switch_cli.sh.
-            echo "__CLI_RESTART__:${raw_content}"
+            # Validate: only allow known CLI type names and safe arguments (no shell metacharacters)
+            if [[ "$raw_content" =~ ^[a-zA-Z0-9_.[:space:]-]+$ ]]; then
+                echo "__CLI_RESTART__:${raw_content}"
+            else
+                echo "[$(date)] [SKIP] Invalid cli_restart payload for $AGENT_ID: ${raw_content:-<empty>}" >&2
+            fi
             ;;
     esac
 }

@@ -11,14 +11,20 @@ CONTENT="$2"
 TYPE="${3:-wake_up}"
 FROM="${4:-unknown}"
 
-INBOX="$SCRIPT_DIR/queue/inbox/${TARGET}.yaml"
-LOCKFILE="${INBOX}.lock"
-
 # Validate arguments
 if [ -z "$TARGET" ] || [ -z "$CONTENT" ]; then
     echo "Usage: inbox_write.sh <target_agent> <content> [type] [from]" >&2
     exit 1
 fi
+
+# Validate agent ID to prevent path traversal (e.g., "../../../etc/passwd")
+if ! [[ "$TARGET" =~ ^(karo|ashigaru[1-9][0-9]*|gunshi|shogun|test_agent)$ ]]; then
+    echo "[inbox_write] ERROR: Invalid agent ID: $TARGET" >&2
+    exit 1
+fi
+
+INBOX="$SCRIPT_DIR/queue/inbox/${TARGET}.yaml"
+LOCKFILE="${INBOX}.lock"
 
 # Initialize inbox if not exists
 if [ ! -f "$INBOX" ]; then
@@ -63,54 +69,58 @@ max_attempts=3
 
 while [ $attempt -lt $max_attempts ]; do
     if _acquire_lock; then
-        "$SCRIPT_DIR/.venv/bin/python3" -c "
-import yaml, sys
+        INBOX_PATH="$INBOX" MSG_ID="$MSG_ID" MSG_FROM="$FROM" \
+        MSG_TIMESTAMP="$TIMESTAMP" MSG_TYPE="$TYPE" MSG_CONTENT="$CONTENT" \
+        "$SCRIPT_DIR/.venv/bin/python3" - <<'PYTHON_EOF'
+import os, sys, tempfile, yaml
+
+inbox_path = os.environ["INBOX_PATH"]
+msg_id = os.environ["MSG_ID"]
+msg_from = os.environ["MSG_FROM"]
+msg_timestamp = os.environ["MSG_TIMESTAMP"]
+msg_type = os.environ["MSG_TYPE"]
+msg_content = os.environ["MSG_CONTENT"]
 
 try:
-    # Load existing inbox
-    with open('$INBOX') as f:
+    with open(inbox_path) as f:
         data = yaml.safe_load(f)
 
-    # Initialize if needed
     if not data:
         data = {}
-    if not data.get('messages'):
-        data['messages'] = []
+    if not data.get("messages"):
+        data["messages"] = []
 
-    # Add new message
     new_msg = {
-        'id': '$MSG_ID',
-        'from': '$FROM',
-        'timestamp': '$TIMESTAMP',
-        'type': '$TYPE',
-        'content': '''$CONTENT''',
-        'read': False
+        "id": msg_id,
+        "from": msg_from,
+        "timestamp": msg_timestamp,
+        "type": msg_type,
+        "content": msg_content,
+        "read": False,
     }
-    data['messages'].append(new_msg)
+    data["messages"].append(new_msg)
 
     # Overflow protection: keep max 50 messages
-    if len(data['messages']) > 50:
-        msgs = data['messages']
-        unread = [m for m in msgs if not m.get('read', False)]
-        read = [m for m in msgs if m.get('read', False)]
-        # Keep all unread + newest 30 read messages
-        data['messages'] = unread + read[-30:]
+    if len(data["messages"]) > 50:
+        msgs = data["messages"]
+        unread = [m for m in msgs if not m.get("read", False)]
+        read = [m for m in msgs if m.get("read", False)]
+        data["messages"] = unread + read[-30:]
 
-    # Atomic write: tmp file + rename (prevents partial reads)
-    import tempfile, os
-    tmp_fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname('$INBOX'), suffix='.tmp')
+    # Atomic write: tmp file + rename
+    tmp_fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(inbox_path), suffix=".tmp")
     try:
-        with os.fdopen(tmp_fd, 'w') as f:
+        with os.fdopen(tmp_fd, "w") as f:
             yaml.dump(data, f, default_flow_style=False, allow_unicode=True, indent=2)
-        os.replace(tmp_path, '$INBOX')
+        os.replace(tmp_path, inbox_path)
     except:
         os.unlink(tmp_path)
         raise
 
 except Exception as e:
-    print(f'ERROR: {e}', file=sys.stderr)
+    print(f"ERROR: {e}", file=sys.stderr)
     sys.exit(1)
-"
+PYTHON_EOF
         STATUS=$?
         _release_lock
         [ $STATUS -eq 0 ] && exit 0
