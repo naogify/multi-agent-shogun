@@ -1104,3 +1104,58 @@ YAML
     # /clear should have been sent via send-keys
     grep -q "send-keys.*/clear" "$MOCK_LOG"
 }
+
+# =============================================================================
+# Security tests
+# =============================================================================
+
+# --- T-SEC-001: model_switch rejects payload with shell metacharacters ---
+
+@test "T-SEC-001: normalize_special_command rejects model_switch with shell metacharacters" {
+    run bash -c '
+        source "'"$TEST_HARNESS"'"
+        cmd=$(normalize_special_command "model_switch" "/model opus; rm -rf /" 2>/dev/null)
+        [ -z "$cmd" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+# --- T-SEC-002: model_switch accepts known model names ---
+
+@test "T-SEC-002: normalize_special_command accepts valid model names" {
+    run bash -c '
+        source "'"$TEST_HARNESS"'"
+        cmd=$(normalize_special_command "model_switch" "/model opus" 2>/dev/null)
+        [ "$cmd" = "/model opus" ]
+    '
+    [ "$status" -eq 0 ]
+
+    run bash -c '
+        source "'"$TEST_HARNESS"'"
+        cmd=$(normalize_special_command "model_switch" "/model sonnet" 2>/dev/null)
+        [ "$cmd" = "/model sonnet" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+# --- T-SEC-003: cli_restart rejects payload with shell metacharacters ---
+
+@test "T-SEC-003: normalize_special_command rejects cli_restart with shell metacharacters" {
+    run bash -c '
+        source "'"$TEST_HARNESS"'"
+        cmd=$(normalize_special_command "cli_restart" "claude; rm -rf /" 2>/dev/null)
+        [ -z "$cmd" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+# --- T-SEC-004: cli_restart accepts safe content ---
+
+@test "T-SEC-004: normalize_special_command accepts safe cli_restart payload" {
+    run bash -c '
+        source "'"$TEST_HARNESS"'"
+        cmd=$(normalize_special_command "cli_restart" "claude --model opus" 2>/dev/null)
+        [ "$cmd" = "__CLI_RESTART__:claude --model opus" ]
+    '
+    [ "$status" -eq 0 ]
+}

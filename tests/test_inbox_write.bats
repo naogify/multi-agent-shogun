@@ -435,3 +435,63 @@ assert len(data['messages']) == 1, 'Expected 1 message after auto-create'
 print('T-012: PASS')
 EOF
 }
+
+# =============================================================================
+# T-013: セキュリティ — パストラバーサル防止
+# =============================================================================
+
+@test "T-013: path traversal agent ID → rejected with exit 1" {
+    run bash "$TEST_INBOX_WRITE" "../../../etc/passwd" "malicious content"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Invalid agent ID" ]]
+}
+
+# =============================================================================
+# T-014: セキュリティ — Pythonコード注入防止
+# =============================================================================
+
+@test "T-014: Python injection in content → stored as literal string, not executed" {
+    # This payload would break out of triple-quoted strings in the old implementation
+    INJECTION_CONTENT="'''; import os; os.system('echo PWNED > /tmp/pwned'); '''"
+
+    run bash "$TEST_INBOX_WRITE" "test_agent" "$INJECTION_CONTENT"
+    [ "$status" -eq 0 ]
+
+    # Verify the content was stored literally, not executed
+    [ ! -f "/tmp/pwned" ]
+
+    "$VENV_PYTHON" <<EOF
+import yaml
+
+with open('$TEST_INBOX_DIR/test_agent.yaml') as f:
+    data = yaml.safe_load(f)
+
+msg = data['messages'][0]
+
+# Content must be stored as-is (literal string)
+expected = "'''; import os; os.system('echo PWNED > /tmp/pwned'); '''"
+assert msg['content'] == expected, f'Content mismatch: {repr(msg["content"])}'
+
+print('T-014: PASS')
+EOF
+}
+
+# =============================================================================
+# T-015: セキュリティ — シェルメタ文字を含むagent IDの拒否
+# =============================================================================
+
+@test "T-015: shell metacharacter in agent ID → rejected" {
+    run bash "$TEST_INBOX_WRITE" 'agent;rm -rf /' "test"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Invalid agent ID" ]]
+}
+
+# =============================================================================
+# T-016: セキュリティ — 正当なagent IDのみ許可
+# =============================================================================
+
+@test "T-016: valid agent IDs are accepted" {
+    # test_agent is in the allowlist for testing
+    run bash "$TEST_INBOX_WRITE" "test_agent" "valid message"
+    [ "$status" -eq 0 ]
+}
